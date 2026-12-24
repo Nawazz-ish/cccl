@@ -630,6 +630,16 @@ CUB_TEST("DeviceHistogram::Histogram* entropy", "[histogram][device]", CUB_SMALL
   test_even_and_range<int, 4, 3, int>(256, 256 + 1, 1920, 1080, entropy_reduction);
 }
 
+using counter_types = c2h::type_list<int, unsigned, long, unsigned long, long long, unsigned long long>;
+
+CUB_TEST("DeviceHistogram::Histogram* counter types", "[histogram][device]", CUB_SMALL, counter_types)
+{
+  using counter_t = c2h::get<0, TestType>;
+  // 256 bins use privatized histograms in shared memory, 1024 bins in global memory
+  const int max_level = GENERATE(256, 1024);
+  test_even_and_range<int, 4, 3, counter_t, int, int>(max_level, max_level + 1, 320, 240);
+}
+
 template <int Channels, int ActiveChannels>
 struct ChannelConfig
 {

@@ -32,6 +32,7 @@
 #include <cuda/std/__host_stdlib/iosfwd>
 #include <cuda/std/__type_traits/conditional.h>
 #include <cuda/std/__type_traits/integral_constant.h>
+#include <cuda/std/__type_traits/is_integral.h>
 #include <cuda/std/__type_traits/is_pointer.h>
 #include <cuda/std/cstdint>
 
@@ -230,6 +231,13 @@ struct AgentHistogram
   using ItemT   = typename CubVector<SampleT, NumChannels>::Type;
   using VecT    = typename CubVector<SampleT, vec_size>::Type;
 
+  // atomicAdd has no overload for some integer types: use the unsigned type of the same size for 4 and 8 byte integers
+  using UnsignedCounterT = ::cuda::std::conditional_t<sizeof(CounterT) == 4, unsigned, unsigned long long>;
+  using AtomicCounterT =
+    ::cuda::std::conditional_t<::cuda::std::is_integral_v<CounterT> && (sizeof(CounterT) == 4 || sizeof(CounterT) == 8),
+                               UnsignedCounterT,
+                               CounterT>;
+
   /// Input iterator wrapper type (for applying cache modifier)
   // Wrap the native input pointer with CacheModifiedInputIterator or directly use the supplied input iterator type
   // TODO(bgruber): we can wrap all contiguous iterators, not just pointers
@@ -316,7 +324,8 @@ struct AgentHistogram
 
         if (output_bin >= 0)
         {
-          ::atomicAdd(&d_output_histograms[ch][output_bin], count);
+          ::atomicAdd(reinterpret_cast<AtomicCounterT*>(&d_output_histograms[ch][output_bin]),
+                      static_cast<AtomicCounterT>(count));
         }
       }
     }
@@ -352,9 +361,12 @@ struct AgentHistogram
         {
           if (bins[item] >= 0)
           {
-            NV_IF_ELSE_TARGET(NV_PROVIDES_SM_60,
-                              (::atomicAdd_block(privatized_histograms[ch] + bins[item], accumulator);),
-                              (atomicAdd(privatized_histograms[ch] + bins[item], accumulator);));
+            NV_IF_ELSE_TARGET(
+              NV_PROVIDES_SM_60,
+              (::atomicAdd_block(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bins[item]),
+                                 static_cast<AtomicCounterT>(accumulator));),
+              (atomicAdd(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bins[item]),
+                         static_cast<AtomicCounterT>(accumulator));));
           }
 
           accumulator = 0;
@@ -365,9 +377,12 @@ struct AgentHistogram
       // Last item
       if (bins[items_per_thread - 1] >= 0)
       {
-        NV_IF_ELSE_TARGET(NV_PROVIDES_SM_60,
-                          (::atomicAdd_block(privatized_histograms[ch] + bins[items_per_thread - 1], accumulator);),
-                          (atomicAdd(privatized_histograms[ch] + bins[items_per_thread - 1], accumulator);));
+        NV_IF_ELSE_TARGET(
+          NV_PROVIDES_SM_60,
+          (::atomicAdd_block(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bins[items_per_thread - 1]),
+                             static_cast<AtomicCounterT>(accumulator));),
+          (atomicAdd(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bins[items_per_thread - 1]),
+                     static_cast<AtomicCounterT>(accumulator));));
       }
     }
   }
@@ -390,9 +405,10 @@ struct AgentHistogram
         privatized_decode_op[ch].template BinSelect<load_modifier>(samples[item][ch], bin, is_valid[item]);
         if (bin >= 0)
         {
-          NV_IF_ELSE_TARGET(NV_PROVIDES_SM_60,
-                            (::atomicAdd_block(privatized_histograms[ch] + bin, 1);),
-                            (atomicAdd(privatized_histograms[ch] + bin, 1);));
+          NV_IF_ELSE_TARGET(
+            NV_PROVIDES_SM_60,
+            (::atomicAdd_block(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bin), AtomicCounterT{1});),
+            (atomicAdd(reinterpret_cast<AtomicCounterT*>(privatized_histograms[ch] + bin), AtomicCounterT{1});));
         }
       }
     }
